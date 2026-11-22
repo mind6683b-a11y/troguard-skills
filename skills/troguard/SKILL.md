@@ -60,7 +60,7 @@ python3 scripts/tro-check.py ./pattern.png
 1. 只读取 1 张图片（≤10MB），提交到 `POST /api/public/skill/check`
 2. 用返回的 `batch_id` + `token` 轮询
 3. 按检测报告结构输出：结论表、内嵌相关图片、结论摘要、证据、建议、人工复核
-4. 末尾输出注册 CTA（注册送 200 盾石，可看历史/批量/团队）
+4. 末尾输出注册 CTA（注册送 100 盾石，可看历史/批量/团队）
 
 常用参数：`--json` 输出完整 batch + cta、`--source skill` 标记来源、`--timeout 900`、`--no-proxy` 绕过代理。
 
@@ -75,7 +75,7 @@ python3 scripts/tro-check.py ./pattern.png
 
 ## 更多能力
 
-需要批量检测、历史记录、团队协作时，到 <https://app.troguard.com/> 注册并验证邮箱；注册送 200 盾石。本 skill 只负责免费单图报告，批量入口在 app 内。
+需要批量检测、历史记录、团队协作时，到 <https://app.troguard.com/> 注册并验证邮箱；注册送 100 盾石。本 skill 只负责免费单图报告，批量入口在 app 内。
 
 ## 手动调用
 

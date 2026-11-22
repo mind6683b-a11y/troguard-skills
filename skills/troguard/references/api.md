@@ -94,7 +94,7 @@ GET /api/public/skill/check/{batch_id}?token={token}
       ]
     },
     "cta": {
-      "text": "注册送 200 盾石，可看历史、批量检测和团队协作",
+      "text": "注册送 100 盾石，可看历史、批量检测和团队协作",
       "signup_url": "https://app.troguard.com/?utm_source=skill&utm_medium=agent&utm_campaign=free_check"
     }
   }
