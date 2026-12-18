@@ -1,107 +1,110 @@
-# TroGuard 免费单图接口
+# TroGuard Agent Skill 接口
 
 Base：`https://app.troguard.com`
 
-免费通道只接收 **1 张图**，返回完整单图检测报告；批量、历史、团队协作在 app 内。
-
-## 提交检测
+所有接口都需要团队 API Key：
 
 ```http
-POST /api/public/skill/check
+X-API-Key: trk_...
+```
+
+也可以用 `Authorization: Bearer trk_...`。Key 在门户「Agent Skill」页创建/吊销；完整 Key 只返回一次。
+
+- 版权深度检测：**5 盾石/张**，按提交图片张数扣 API Key 所在团队的盾石。
+- 单次 1–200 张，单张解码后 ≤10MB；公开批量接口请求体上限 82MB。
+- 余额不足返回 402 `insufficient_credits`；充值入口 <https://app.troguard.com/pricing>。
+
+## 提交批量检测
+
+```http
+POST /api/public/tro-check/batch
+X-API-Key: trk_...
 Content-Type: application/json
 ```
 
 ```json
 {
-  "image_base64": "iVBORw0KGgo...",
-  "filename": "pattern.png",
-  "source": "skill"
+  "name": "春季新印花",
+  "images": [
+    { "image_base64": "iVBORw0KGgo...", "filename": "pattern.png" }
+  ]
 }
 ```
 
-| 字段 | 类型 | 必填 | 说明 |
-|---|---|---|---|
-| `image_base64` | string | 是 | 图片 base64；解码后 ≤10MB，请求体 ≤16MB |
-| `filename` | string | 否 | 文件名，默认 `image` |
-| `source` | string | 否 | 来源标记，默认 `skill` |
+可选请求头 `Idempotency-Key`（8–64 位字母、数字或 `-_.:`）：同一团队 + 用户 + Key 重复请求返回同一批次，不重复扣盾石。
 
-成功：
+成功 200：
 
 ```json
 {
   "code": "ok",
-  "message": "",
+  "message": "success",
   "data": {
-    "batch_id": "a1b2c3d4e5f6...",
-    "token": "long-random-token",
-    "expires_at": "2026-11-15T10:00:00Z",
-    "signup_url": "https://app.troguard.com/?utm_source=skill&utm_medium=agent&utm_campaign=free_check"
-  }
+    "id": "a1b2c3d4e5f6...",
+    "jobs": []
+  },
+  "billing": "credits",
+  "credit_balance": 195.0,
+  "already_submitted": false
 }
 ```
 
-- 免费检测不扣盾石。
-- 同一 IP 同时只能有 1 个检测在跑；每 IP 每日 50 次，全局每日 500 次，每分钟 3 次。
-- 结果只在本次 `token` 有效期内可查；不返回历史。
+`data` 是 `BatchView`。`credit_balance` 为扣费后的团队盾石余额。单图也可使用 `POST /api/public/tro-check`（JSON：`image_base64`、`filename`、`name`，同样 5 盾石/张），返回结构相同但不含 `already_submitted`。
 
-## 查询结果
+## 查询检测结果
 
 ```http
-GET /api/public/skill/check/{batch_id}?token={token}
+GET /api/public/tro-check/{batch_id}
+X-API-Key: trk_...
 ```
 
 ```json
 {
   "code": "ok",
+  "message": "success",
   "data": {
-    "batch": {
-      "id": "a1b2c3d4e5f6...",
-      "status": "succeeded",
-      "jobs": [
-        {
-          "id": "job-1",
-          "filename": "pattern.png",
-          "status": "succeeded",
-          "image_url": "https://...",
-          "result": {
-            "risk_level": "high",
-            "infringement_risk": "high",
-            "verdict": "likely_infringing",
-            "confidence": 0.82,
-            "compliance": {
-              "violation": false,
-              "risk_level": "low",
-              "categories": [],
-              "matched_terms": [],
-              "reason": "未发现平台合规风险"
-            },
-            "summary": "命中案件库同图，疑似侵犯他人印花版权。",
-            "evidence": [
-              {
-                "title": "TATIANA ... / 26-cv-2438",
-                "url": "https://...",
-                "domain": "cases.troguard.com",
-                "source_type": "tro_case",
-                "relation": "same_image",
-                "relation_confidence": 0.91,
-                "thumbnail": "https://..."
-              }
-            ],
-            "advice": ["核对权利人授权", "上架前下架或替换"],
-            "requires_verification": true
-          }
+    "id": "a1b2c3d4e5f6...",
+    "status": "running",
+    "jobs": [
+      {
+        "id": "job-1",
+        "filename": "pattern.png",
+        "status": "succeeded",
+        "image_url": "https://...",
+        "result": {
+          "risk_level": "high",
+          "infringement_risk": "high",
+          "verdict": "likely_infringing",
+          "confidence": 0.82,
+          "compliance": {
+            "violation": false,
+            "risk_level": "low",
+            "categories": [],
+            "matched_terms": [],
+            "reason": "未发现平台合规风险"
+          },
+          "summary": "命中案件库同图，疑似侵犯他人印花版权。",
+          "evidence": [
+            {
+              "title": "TATIANA ... / 26-cv-2438",
+              "url": "https://...",
+              "domain": "cases.troguard.com",
+              "source_type": "tro_case",
+              "relation": "same_image",
+              "relation_confidence": 0.91,
+              "thumbnail": "https://..."
+            }
+          ],
+          "advice": ["核对权利人授权", "上架前下架或替换"],
+          "requires_verification": true
         }
-      ]
-    },
-    "cta": {
-      "text": "注册送 100 盾石，可看历史、批量检测和团队协作",
-      "signup_url": "https://app.troguard.com/?utm_source=skill&utm_medium=agent&utm_campaign=free_check"
-    }
+      }
+    ]
   }
 }
 ```
 
-`data.batch` 是完整 `BatchView`；`data.cta` 用于引导注册。批量/历史入口在 app 内。
+任务全部进入 `succeeded` / `failed` / `canceled` 即终态。只有 API Key 所属团队可以查询该批次，否则返回 404/401。
 
 ## 字段
 
@@ -131,13 +134,12 @@ GET /api/public/skill/check/{batch_id}?token={token}
 
 | 状态 | code | 说明 |
 |---|---|---|
-| 400 | `invalid_input` | 图片格式/大小不对，或参数非法 |
-| 401 | `unauthorized` | 免费 `token` 无效/过期 |
-| 429 | `skill_free_active` | 当前 IP 已有检测在跑 |
-| 429 | `skill_free_daily_limit` | 当前 IP 今日免费次数用完 |
-| 429 | `too_many_requests` | 请求过于频繁 |
-| 503 | `skill_free_global_limit` | 今日全局免费额度用完 |
-| 503 | `skill_free_unavailable` | 免费通道暂未开放 |
+| 400 | `invalid_input` | 图片格式/大小不对、字段缺失或超过 200 张 |
+| 401 | `unauthorized` | 缺少、无效、已吊销或已过期的 API Key |
+| 402 | `insufficient_credits` | 团队盾石不足，到 <https://app.troguard.com/pricing> 充值 |
+| 429 | `too_many_requests` | 按 Key 限流或排队任务过多，稍后重试 |
+| 500 | `internal_error` / `database_error` | 服务端内部错误；不要连续重提 |
+| 502 / 503 / 504 | — | 网关或服务暂时不可用；不要重新提交 |
 
 ## 网络
 

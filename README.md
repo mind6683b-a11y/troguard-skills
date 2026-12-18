@@ -1,19 +1,37 @@
 # TroGuard Image Infringement Check
 
-用 TroGuard 检查 POD 印花、服装和跨境电商图片的版权与 TRO 侵权风险。默认**免费、单图、无需配置**，返回完整检测报告，并默认内嵌相关图片。
+用 TroGuard 检查 POD 印花、服装和跨境电商图片的版权与 TRO 侵权风险。通过团队 API Key 调用，按团队盾石计费（版权深度检测 **5 盾石/张**），支持单张和批量（1–200 张）。
 
-## 免费单图
+## 配置 API Key
+
+1. 登录 <https://app.troguard.com/>，进入「Agent」→「Agent Skill」页创建 API Key（需要团队管理员或超级管理员；完整 Key 只显示一次）。
+2. 配置到环境变量或本地文件：
 
 ```bash
-python3 scripts/tro-check.py ./pattern.png
+export TROGUARD_API_KEY="trk_..."
+# 或
+mkdir -p ~/.config/troguard
+printf '%s\n' 'trk_...' > ~/.config/troguard/api_key
+chmod 600 ~/.config/troguard/api_key
 ```
 
-- 只接收 1 张图（≤10MB）
-- 输出完整单图报告：风险等级、判定、置信度、结论、证据、建议、人工复核
-- 结果会默认内嵌原图、案件库同图和图库/电商证据缩略图（最多 3–5 张）
-- 同一 IP 同时只能有 1 个检测在跑；每 IP 每日 50 次，全局每日 500 次，每分钟 3 次
-- 结果末尾带注册 CTA：注册送 100 盾石，可看历史、批量检测和团队协作
-- `--json` 输出完整 batch + cta；`--no-proxy` 绕过代理；`--source skill` 标记来源
+3. 团队盾石不足时返回 402 `insufficient_credits`，到 <https://app.troguard.com/pricing> 充值。
+
+## 使用
+
+```bash
+# 单张
+python3 scripts/tro-check.py ./pattern.png
+
+# 批量
+python3 scripts/tro-check.py ./a.png ./b.png --name "春季新印花"
+```
+
+- 输出完整检测报告：风险等级、判定、置信度、结论、证据、建议、人工复核；默认内嵌原图、案件库同图和图库/电商证据缩略图（最多 3–5 张）
+- 报告显示本次计费：5 盾石/张 × 图片张数，以及扣费后的团队盾石余额
+- 单次 1–200 张，单张 ≤10MB，编码后请求体 ≤82MB
+- `--json` 输出 batch + billing + credit_balance；`--no-proxy` 绕过代理；`--timeout` 设置等待秒数
+- 失败或取消按平台规则退还盾石；充值、历史记录和 API Key 管理都在 <https://app.troguard.com/>
 
 ## 安装
 
@@ -23,10 +41,6 @@ npx skills add mind6683b-a11y/troguard-skills@troguard
 
 支持 Claude Code、Codex / OpenCode、Cursor、WorkBuddy 等兼容 Agent Skills 的工具。
 
-## 更多能力
-
-需要批量、历史、团队协作时，到 <https://app.troguard.com/> 注册并验证邮箱。本 skill 只负责免费单图报告，批量入口在 app 内。
-
 ## 目录
 
 ```text
@@ -34,9 +48,9 @@ troguard/
 ├── SKILL.md
 ├── README.md
 ├── scripts/
-│   └── tro-check.py      # 免费单图 + 检测报告
+│   └── tro-check.py      # API Key 计费检测 + 检测报告
 └── references/
-    └── api.md            # 接口、限流、错误
+    └── api.md            # 接口、计费、错误
 ```
 
 ## 边界

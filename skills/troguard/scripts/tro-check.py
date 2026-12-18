@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""TroGuard free single-image report helper. Python 3.8+ standard library only."""
+"""TroGuard Agent Skill: billed image infringement check helper (stdlib only)."""
 
 import argparse
 import base64
 import json
+import os
 import ssl
 import sys
 import time
@@ -12,9 +13,14 @@ import urllib.request
 from pathlib import Path
 
 DEFAULT_BASE = "https://app.troguard.com"
+DEFAULT_KEY_FILE = Path.home() / ".config" / "troguard" / "api_key"
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
+MAX_IMAGES = 200
+MAX_ENCODED_BODY_BYTES = 80 * 1024 * 1024
+MAX_RAW_TOTAL_BYTES = 56 * 1024 * 1024
 POLL_INTERVAL = 2.0
 TERMINAL = {"succeeded", "failed", "canceled"}
+COST_PER_IMAGE_CREDITS = 5.0
 RISK_LABEL = {
     "critical": "极高风险",
     "high": "高风险",
@@ -68,16 +74,33 @@ def make_opener(no_proxy: bool) -> urllib.request.OpenerDirector:
     return urllib.request.build_opener(*handlers)
 
 
+def resolve_api_key(cli_value: str | None) -> str:
+    value = (cli_value or "").strip()
+    if value:
+        return value
+    env_value = os.environ.get("TROGUARD_API_KEY", "").strip()
+    if env_value:
+        return env_value
+    try:
+        if DEFAULT_KEY_FILE.is_file():
+            return DEFAULT_KEY_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    return ""
+
+
 def request_json(
     opener: urllib.request.OpenerDirector,
     method: str,
     url: str,
+    api_key: str,
     body: dict | None = None,
     timeout: int = 60,
 ) -> tuple[int, dict]:
     headers = {
         "Accept": "application/json",
-        "User-Agent": "troguard-skill/1.2.2",
+        "User-Agent": "troguard-skill/1.3.0",
+        "X-API-Key": api_key,
     }
     data = None
     if body is not None:
@@ -101,25 +124,24 @@ def request_json(
 def error_message(status: int, payload: dict) -> str:
     code = str(payload.get("code") or "")
     message = str(payload.get("message") or "").strip()
+    if status == 402 or code == "insufficient_credits":
+        return (
+            "团队盾石不足，无法提交检测（版权检测 5 盾石/张）；"
+            "请到 https://app.troguard.com/pricing 充值后再试。"
+        )
     if status == 401:
-        return "免费检测凭证无效或已过期，请重新检测。"
-    if code == "skill_free_active":
-        return "当前 IP 已有检测在运行，请等待完成后再试。"
-    if code == "skill_free_daily_limit":
-        return "今日免费检测次数已用完；注册后可继续检测。"
-    if code == "skill_free_global_limit":
-        return "今日免费检测额度已用完，请稍后再试。"
-    if status == 503:
-        return message or "免费检测暂不可用，请稍后再试。"
+        return "API Key 无效、已吊销或已过期，请重新创建并检查 TROGUARD_API_KEY。"
     if status == 429:
         return message or "请求过于频繁，请稍后再试。"
+    if status == 400:
+        return message or "请求参数错误，请检查图片和参数。"
     if message:
         return f"HTTP {status} {code}: {message}".strip()
     return f"HTTP {status}"
 
 
-def read_image(path: str) -> tuple[Path, bytes]:
-    file_path = Path(path).expanduser()
+def read_image(path_arg: str) -> tuple[Path, bytes]:
+    file_path = Path(path_arg).expanduser()
     if not file_path.is_file():
         raise ValueError(f"图片不存在: {file_path}")
     data = file_path.read_bytes()
@@ -130,44 +152,69 @@ def read_image(path: str) -> tuple[Path, bytes]:
     return file_path, data
 
 
-def submit_free(
+def read_images(paths: list[str]) -> list[tuple[str, str]]:
+    if not paths:
+        raise ValueError("至少提供 1 张图片")
+    if len(paths) > MAX_IMAGES:
+        raise ValueError(f"单次最多提交 {MAX_IMAGES} 张图片，当前 {len(paths)} 张")
+    images: list[tuple[str, str]] = []
+    total = 0
+    for path_arg in paths:
+        file_path, data = read_image(path_arg)
+        total += len(data)
+        if total > MAX_RAW_TOTAL_BYTES:
+            raise ValueError("单次图片总量过大（编码后超过约 80MB），请分批提交")
+        images.append((base64.b64encode(data).decode("ascii"), file_path.name))
+    return images
+
+
+def submit_batch(
     opener: urllib.request.OpenerDirector,
     base: str,
-    filename: str,
-    data: bytes,
-    source: str,
-) -> dict:
+    api_key: str,
+    images: list[tuple[str, str]],
+    name: str | None,
+) -> tuple[dict, float | None]:
+    body: dict = {
+        "images": [
+            {"image_base64": encoded, "filename": filename}
+            for encoded, filename in images
+        ]
+    }
+    if name and name.strip():
+        body["name"] = name.strip()[:120]
+    length = len(json.dumps(body, ensure_ascii=False).encode("utf-8"))
+    if length > MAX_ENCODED_BODY_BYTES:
+        raise ValueError("请求体超过 82MB，请减少图片数量或分批提交")
     status, payload = request_json(
         opener,
         "POST",
-        f"{base}/api/public/skill/check",
-        body={
-            "image_base64": base64.b64encode(data).decode("ascii"),
-            "filename": filename,
-            "source": source,
-        },
+        f"{base}/api/public/tro-check/batch",
+        api_key,
+        body=body,
         timeout=180,
     )
     if status != 200 or payload.get("code") != "ok":
         raise ApiError(error_message(status, payload))
-    result = payload.get("data") or {}
-    if not result.get("batch_id") or not result.get("token"):
-        raise ApiError("接口没有返回 batch_id 或 token")
-    return result
+    batch = payload.get("data")
+    if not isinstance(batch, dict) or not batch.get("id"):
+        raise ApiError("接口没有返回有效的检测批次")
+    balance = payload.get("credit_balance")
+    return batch, float(balance) if isinstance(balance, (int, float)) else None
 
 
-def poll_free(
+def poll_batch(
     opener: urllib.request.OpenerDirector,
     base: str,
+    api_key: str,
     batch_id: str,
-    token: str,
     timeout: int,
-) -> tuple[dict, dict]:
-    url = f"{base}/api/public/skill/check/{batch_id}?token={token}"
+) -> dict:
+    url = f"{base}/api/public/tro-check/{batch_id}"
     deadline = time.time() + timeout
     while True:
         try:
-            status, payload = request_json(opener, "GET", url, timeout=60)
+            status, payload = request_json(opener, "GET", url, api_key, timeout=60)
         except NetworkError:
             if time.time() >= deadline:
                 raise
@@ -176,21 +223,21 @@ def poll_free(
         if status in {500, 502, 503, 504}:
             if time.time() >= deadline:
                 raise ApiError(
-                    "服务暂时不可用；不要重新提交，保留 batch_id/token 继续轮询"
+                    "服务暂时不可用；不要重新提交，保留 batch_id 稍后到 app 查看"
                 )
             time.sleep(POLL_INTERVAL)
             continue
         if status != 200 or payload.get("code") != "ok":
             raise ApiError(error_message(status, payload))
-        data = payload.get("data") or {}
-        batch = data.get("batch") or {}
-        cta = data.get("cta") or {}
+        batch = payload.get("data")
+        if not isinstance(batch, dict):
+            raise ApiError("检测结果格式无效")
         jobs = batch.get("jobs") or []
         if jobs and all(job.get("status") in TERMINAL for job in jobs):
-            return batch, cta
+            return batch
         if time.time() >= deadline:
             raise TimeoutError(
-                f"等待检测超时（{timeout}s），batch_id={batch_id}；可继续查询同一接口"
+                f"等待检测超时（{timeout}s），batch_id={batch_id}；可到 https://app.troguard.com/check 查看"
             )
         time.sleep(POLL_INTERVAL)
 
@@ -217,16 +264,28 @@ def image_lines(batch: dict) -> list[str]:
     return lines[:5]
 
 
-def summarize(batch: dict, cta: dict) -> str:
+def format_credits(value: float | None) -> str:
+    if value is None:
+        return "—"
+    return f"{value:g}"
+
+
+def summarize(
+    batch: dict,
+    image_count: int,
+    credit_balance: float | None,
+) -> str:
     jobs = batch.get("jobs") or []
     media = image_lines(batch)
     lines = ["## TroGuard 检测报告", ""]
     if media:
         lines.extend(["### 相关图片", *media, ""])
+    total_cost = COST_PER_IMAGE_CREDITS * image_count
     lines.extend(
         [
             f"批次: {batch.get('id') or '-'}",
-            f"模式: 免费单图 · {len(jobs)} 张",
+            f"模式: 版权深度检测 · {image_count} 张",
+            f"计费: {COST_PER_IMAGE_CREDITS:g} 盾石/张 · 共 {total_cost:g} 盾石 · 团队余额 {format_credits(credit_balance)} 盾石",
             "",
         ]
     )
@@ -303,29 +362,40 @@ def summarize(batch: dict, cta: dict) -> str:
             for item in advice:
                 lines.append(f"- {item}")
         lines.append("")
-    if cta:
-        lines.append("---")
-        lines.append(cta.get("text") or "注册后可继续检测")
-        if cta.get("signup_url"):
-            lines.append(f"注册: {cta['signup_url']}")
+    lines.extend(
+        [
+            "---",
+            "检测历史: https://app.troguard.com/check",
+            "充值 / 订单: https://app.troguard.com/pricing",
+        ]
+    )
     return "\n".join(lines)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="TroGuard：免费检测 1 张图，输出检测报告和内嵌图片。",
-        epilog="示例: python3 tro-check.py ./pattern.png",
+        description="TroGuard：通过团队 API Key 检测图片侵权风险（5 盾石/张），输出报告和内嵌图片。",
+        epilog="示例: TROGUARD_API_KEY=trk_... python3 tro-check.py ./pattern.png",
     )
-    parser.add_argument("images", nargs="+", help="图片路径；免费检测只接收 1 张")
-    parser.add_argument("--source", default="skill", help="来源标记，默认 skill")
+    parser.add_argument("images", nargs="+", help="图片路径，一次 1-200 张")
+    parser.add_argument("--api-key", default=None, help="API Key；默认读 TROGUARD_API_KEY 或 ~/.config/troguard/api_key")
+    parser.add_argument("--name", default=None, help="批次名称（可选）")
     parser.add_argument("--json", action="store_true", help="输出完整 JSON")
-    parser.add_argument("--timeout", type=int, default=600, help="等待检测的秒数")
+    parser.add_argument("--timeout", type=int, default=900, help="等待检测的秒数，默认 900")
     parser.add_argument("--no-proxy", action="store_true", help="不走系统代理")
     parser.add_argument("--base", default="", help="服务地址，默认 https://app.troguard.com")
     args = parser.parse_args()
 
-    if len(args.images) != 1:
-        print("免费检测一次只接收 1 张图片。", file=sys.stderr)
+    api_key = resolve_api_key(args.api_key)
+    if not api_key:
+        print(
+            "缺少 API Key。请到 https://app.troguard.com/team/api-keys 创建 API Key（需要团队管理员），"
+            "然后设置环境变量 TROGUARD_API_KEY，或写入 ~/.config/troguard/api_key（chmod 600）。",
+            file=sys.stderr,
+        )
+        return 1
+    if not api_key.startswith("trk_"):
+        print("API Key 格式不正确，应以 trk_ 开头。", file=sys.stderr)
         return 1
 
     base = (args.base or DEFAULT_BASE).rstrip("/")
@@ -336,14 +406,16 @@ def main() -> int:
         return 1
 
     try:
-        path, data = read_image(args.images[0])
+        images = read_images(args.images)
         opener = make_opener(args.no_proxy)
-        submitted = submit_free(opener, base, path.name, data, args.source)
-        batch, cta = poll_free(
+        batch, credit_balance = submit_batch(
+            opener, base, api_key, images, args.name
+        )
+        batch = poll_batch(
             opener,
             base,
-            str(submitted["batch_id"]),
-            str(submitted["token"]),
+            api_key,
+            str(batch["id"]),
             args.timeout,
         )
     except ValueError as error:
@@ -364,9 +436,19 @@ def main() -> int:
         return 1
 
     if args.json:
-        print(json.dumps({"batch": batch, "cta": cta}, ensure_ascii=False, indent=2))
+        print(
+            json.dumps(
+                {
+                    "batch": batch,
+                    "billing": "credits",
+                    "credit_balance": credit_balance,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
     else:
-        print(summarize(batch, cta))
+        print(summarize(batch, len(images), credit_balance))
     return 0
 
 
